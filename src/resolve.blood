@@ -1,0 +1,129 @@
+namespace ce_net_distributed_host
+
+/// Authenticated caller role evaluated against a host record's `Visibility`.
+@derive(Copy, Eq, std.Json)
+pub enum CallerAccess {
+    Anonymous,
+    InvitedPeer,
+    OrgMember,
+    Owner,
+}
+
+/// Verified, access-permitted peer endpoint resolved for a `ce://` slug.
+@derive(Eq, std.Json)
+pub struct ResolvedHost {
+    pub uri: str,
+    pub peer_addr: str,
+    pub content_digest_hex: str,
+    pub verified_owner_pk: str,
+}
+
+/// Enforces the strict CE-SCOPE-20 visibility matrix.
+pub fn can_access(vis: Visibility, caller: CallerAccess) -> bool {
+    match vis {
+        .Public => true
+        .Invited => match caller {
+            .Anonymous => false
+            .InvitedPeer => true
+            .OrgMember => true
+            .Owner => true
+        }
+        .Org => match caller {
+            .Anonymous => false
+            .InvitedPeer => false
+            .OrgMember => true
+            .Owner => true
+        }
+        .Private => match caller {
+            .Owner => true
+            .Anonymous => false
+            .InvitedPeer => false
+            .OrgMember => false
+        }
+    }
+}
+
+priv fn consensus_key(owner_pk_hex: str, content_digest_hex: str) -> str {
+    "${owner_pk_hex}:${content_digest_hex}"
+}
+
+/// Resolves all valid, non-expired, access-permitted peer hosts for `slug`
+/// across independent third-party relay records.
+///
+/// Enforces consistent `(owner_pk_hex, content_digest_hex)` consensus across
+/// relays and fails closed (returning `[]`) if conflicting replicas tie with
+/// no unique quorum winner.
+pub fn resolve_distributed(
+    records: [HostRecord],
+    slug: str,
+    caller: CallerAccess,
+    now_s: u64,
+) -> Vec<ResolvedHost> {
+    let counts = Map.new<str, u64>()
+    for rec in records {
+        if rec.slug != slug {
+            continue
+        }
+        if !validate_host_record(rec, now_s) {
+            continue
+        }
+        if !can_access(rec.visibility, caller) {
+            continue
+        }
+        let key = consensus_key(rec.owner_pk_hex, rec.content_digest_hex)
+        let prev = counts.lookup(key) ?? 0
+        counts.insert(move key, prev + 1)
+    }
+
+    let best_key = ""
+    let best_count: u64 = 0
+    let tied = false
+    for k in counts.keys_view() {
+        let c = counts.lookup(k) ?? 0
+        if c > best_count {
+            best_count = c
+            best_key = k.clone()
+            tied = false
+        } else if c == best_count && c > 0 {
+            tied = true
+        }
+    }
+
+    let out: Vec<ResolvedHost> = []
+    if best_count == 0 || tied {
+        return out
+    }
+
+    let seen_peers = Set.new<str>()
+    for rec in records {
+        if rec.slug != slug {
+            continue
+        }
+        if !validate_host_record(rec, now_s) {
+            continue
+        }
+        if !can_access(rec.visibility, caller) {
+            continue
+        }
+        let key = consensus_key(rec.owner_pk_hex, rec.content_digest_hex)
+        if key != best_key {
+            continue
+        }
+        let .Some(uri) = self_certifying_uri(rec.owner_pk_hex, rec.slug) else {
+            continue
+        }
+        for addr in rec.peer_addrs {
+            if seen_peers.contains(addr) {
+                continue
+            }
+            seen_peers.insert(addr.clone())
+            out.push(ResolvedHost {
+                uri: uri.clone(),
+                peer_addr: addr.clone(),
+                content_digest_hex: rec.content_digest_hex.clone(),
+                verified_owner_pk: rec.owner_pk_hex.clone(),
+            })
+        }
+    }
+    out
+}

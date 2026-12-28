@@ -1,0 +1,5 @@
+Package {
+    name: "ce_net_distributed_host"
+    version: "0.1.0"
+    caps: []
+}

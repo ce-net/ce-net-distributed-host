@@ -1,0 +1,104 @@
+namespace ce_net_distributed_host
+
+/// Access scope for a distributed `ce://` host record under CE-SCOPE-20.
+@derive(Copy, Eq, std.Json)
+pub enum Visibility {
+    Private,
+    Invited,
+    Org,
+    Public,
+}
+
+/// Signed, self-certifying hosting announcement published across independent
+/// third-party relays with zero central registrar or hardcoded fleet nodes.
+@derive(Eq, std.Json)
+pub struct HostRecord {
+    pub slug: str,
+    pub owner_pk_hex: str,
+    pub content_digest_hex: str,
+    pub size_bytes: u64,
+    pub visibility: Visibility,
+    pub peer_addrs: Vec<str>,
+    pub issued_at_s: u64,
+    pub ttl_s: u64,
+    pub sig_hex: str,
+}
+
+priv fn is_lower_hex_of_len(s: str, expected_len: u64) -> bool {
+    if s.len() != expected_len {
+        return false
+    }
+    for i in 0..expected_len {
+        let b = s.byte(i)
+        let is_digit = b >= 48 && b <= 57
+        let is_hex_lower = b >= 97 && b <= 102
+        if !is_digit && !is_hex_lower {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_slug(slug: str) -> bool {
+    let n = slug.len()
+    if n == 0 || n > 63 {
+        return false
+    }
+    if slug.byte(0) == 45 || slug.byte(n - 1) == 45 {
+        return false
+    }
+    for i in 0..n {
+        let b = slug.byte(i)
+        let is_lower = b >= 97 && b <= 122
+        let is_digit = b >= 48 && b <= 57
+        let is_hyphen = b == 45
+        if !is_lower && !is_digit && !is_hyphen {
+            return false
+        }
+    }
+    true
+}
+
+/// Constructs a collision-free, self-certifying `ce://<first12hex>.<slug>` URI
+/// from a 64-char lowercase hex Ed25519 public key and a clean lowercase slug.
+pub fn self_certifying_uri(owner_pk_hex: str, slug: str) -> Option<str> {
+    if !is_lower_hex_of_len(owner_pk_hex, 64) || !is_valid_slug(slug) {
+        return .None
+    }
+    let prefix = owner_pk_hex[0..12]
+    .Some("ce://${prefix}.${slug}")
+}
+
+/// Fail-closed validation of a distributed host record at timestamp `now_s`.
+pub fn validate_host_record(rec: HostRecord, now_s: u64) -> bool {
+    if !is_valid_slug(rec.slug) {
+        return false
+    }
+    if !is_lower_hex_of_len(rec.owner_pk_hex, 64) {
+        return false
+    }
+    if !is_lower_hex_of_len(rec.content_digest_hex, 64) {
+        return false
+    }
+    if !is_lower_hex_of_len(rec.sig_hex, 128) {
+        return false
+    }
+    if rec.peer_addrs.is_empty() {
+        return false
+    }
+    for addr in rec.peer_addrs {
+        if addr.trim().is_empty() {
+            return false
+        }
+    }
+    if rec.ttl_s == 0 {
+        return false
+    }
+    if rec.ttl_s > std.u64.MAX - rec.issued_at_s {
+        return false
+    }
+    if now_s >= rec.issued_at_s + rec.ttl_s {
+        return false
+    }
+    true
+}

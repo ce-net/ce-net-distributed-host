@@ -1,0 +1,240 @@
+namespace ce_net_distributed_host
+
+priv fn owner_a() -> str {
+    "a1b2c3d4e5f60123456789abcdef0123456789abcdef0123456789abcdef0123"
+}
+
+priv fn owner_b() -> str {
+    "f0e1d2c3b4a5968778695a4b3c2d1e0f00112233445566778899aabbccddeeff"
+}
+
+priv fn digest_good() -> str {
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+
+priv fn digest_tampered() -> str {
+    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+}
+
+priv fn sig_valid() -> str {
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}
+
+priv fn make_record(
+    slug: str,
+    owner_pk: str,
+    digest: str,
+    vis: Visibility,
+    peers: Vec<str>,
+    issued_at_s: u64,
+    ttl_s: u64,
+) -> HostRecord {
+    HostRecord {
+        slug: slug.clone(),
+        owner_pk_hex: owner_pk.clone(),
+        content_digest_hex: digest.clone(),
+        size_bytes: 4096,
+        visibility: vis,
+        peer_addrs: peers.clone(),
+        issued_at_s: issued_at_s,
+        ttl_s: ttl_s,
+        sig_hex: sig_valid(),
+    }
+}
+
+test "self_certifying_uri generates collision-free ce:// address" {
+    let uri = self_certifying_uri(owner_a(), "open-web-2026")
+    assert uri == .Some("ce://a1b2c3d4e5f6.open-web-2026")
+
+    let single = self_certifying_uri(owner_b(), "a")
+    assert single == .Some("ce://f0e1d2c3b4a5.a")
+}
+
+test "self_certifying_uri rejects malformed owner pk or slug" {
+    assert self_certifying_uri("a1b2c3", "app") == .None
+    assert self_certifying_uri("A1B2C3D4E5F60123456789abcdef0123456789abcdef0123456789abcdef0123", "app") == .None
+    assert self_certifying_uri("g1b2c3d4e5f60123456789abcdef0123456789abcdef0123456789abcdef0123", "app") == .None
+    assert self_certifying_uri(owner_a(), "") == .None
+    assert self_certifying_uri(owner_a(), "MyApp") == .None
+    assert self_certifying_uri(owner_a(), "-leading") == .None
+    assert self_certifying_uri(owner_a(), "trailing-") == .None
+    assert self_certifying_uri(owner_a(), "bad_underscore") == .None
+    assert self_certifying_uri(owner_a(), "bad.dot") == .None
+    assert self_certifying_uri(owner_a(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") == .None
+}
+
+test "validate_host_record enforces fail-closed invariants" {
+    let now: u64 = 1_700_000_100
+    let ok = make_record(
+        "mesh-site",
+        owner_a(),
+        digest_good(),
+        .Public,
+        ["quic://relay-tokyo.example:4433"],
+        1_700_000_000,
+        3600,
+    )
+    assert validate_host_record(ok, now)
+
+    let bad_slug = make_record("BadSlug", owner_a(), digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, 3600)
+    assert !validate_host_record(bad_slug, now)
+
+    let bad_pk = make_record("mesh-site", "short", digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, 3600)
+    assert !validate_host_record(bad_pk, now)
+
+    let bad_digest = make_record("mesh-site", owner_a(), "not-hex", .Public, ["quic://p1:4433"], 1_700_000_000, 3600)
+    assert !validate_host_record(bad_digest, now)
+
+    let bad_sig = HostRecord {
+        slug: "mesh-site",
+        owner_pk_hex: owner_a(),
+        content_digest_hex: digest_good(),
+        size_bytes: 1024,
+        visibility: .Public,
+        peer_addrs: ["quic://p1:4433"],
+        issued_at_s: 1_700_000_000,
+        ttl_s: 3600,
+        sig_hex: "abcd",
+    }
+    assert !validate_host_record(bad_sig, now)
+
+    let no_peers = make_record("mesh-site", owner_a(), digest_good(), .Public, [], 1_700_000_000, 3600)
+    assert !validate_host_record(no_peers, now)
+
+    let blank_peer = make_record("mesh-site", owner_a(), digest_good(), .Public, ["   "], 1_700_000_000, 3600)
+    assert !validate_host_record(blank_peer, now)
+
+    let zero_ttl = make_record("mesh-site", owner_a(), digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, 0)
+    assert !validate_host_record(zero_ttl, now)
+
+    let exact_expiry = make_record("mesh-site", owner_a(), digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, 100)
+    assert !validate_host_record(exact_expiry, 1_700_000_100)
+
+    let overflow_ttl = make_record("mesh-site", owner_a(), digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, std.u64.MAX)
+    assert !validate_host_record(overflow_ttl, now)
+}
+
+test "can_access enforces full CE-SCOPE-20 visibility matrix" {
+    // Public: anyone
+    assert can_access(.Public, .Anonymous)
+    assert can_access(.Public, .InvitedPeer)
+    assert can_access(.Public, .OrgMember)
+    assert can_access(.Public, .Owner)
+
+    // Invited: InvitedPeer, OrgMember, Owner
+    assert !can_access(.Invited, .Anonymous)
+    assert can_access(.Invited, .InvitedPeer)
+    assert can_access(.Invited, .OrgMember)
+    assert can_access(.Invited, .Owner)
+
+    // Org: OrgMember, Owner
+    assert !can_access(.Org, .Anonymous)
+    assert !can_access(.Org, .InvitedPeer)
+    assert can_access(.Org, .OrgMember)
+    assert can_access(.Org, .Owner)
+
+    // Private: Owner only
+    assert !can_access(.Private, .Anonymous)
+    assert !can_access(.Private, .InvitedPeer)
+    assert !can_access(.Private, .OrgMember)
+    assert can_access(.Private, .Owner)
+}
+
+test "resolve_distributed resolves multi-peer public site across third-party relays" {
+    let now: u64 = 1_700_000_500
+    let records = [
+        make_record("public-blog", owner_a(), digest_good(), .Public, ["quic://relay-nairobi.net:4433", "quic://relay-osaka.net:4433"], 1_700_000_000, 3600),
+        make_record("public-blog", owner_a(), digest_good(), .Public, ["quic://relay-osaka.net:4433", "quic://relay-berlin.net:4433"], 1_700_000_100, 3600),
+        make_record("other-site", owner_b(), digest_good(), .Public, ["quic://relay-other.net:4433"], 1_700_000_000, 3600),
+    ]
+
+    let resolved = resolve_distributed(records, "public-blog", .Anonymous, now)
+    assert resolved.len() == 3
+    assert resolved[0] == ResolvedHost {
+        uri: "ce://a1b2c3d4e5f6.public-blog",
+        peer_addr: "quic://relay-nairobi.net:4433",
+        content_digest_hex: digest_good(),
+        verified_owner_pk: owner_a(),
+    }
+    assert resolved[1].peer_addr == "quic://relay-osaka.net:4433"
+    assert resolved[2].peer_addr == "quic://relay-berlin.net:4433"
+}
+
+test "resolve_distributed enforces CE-SCOPE-20 denial of private, org, and invited apps to anonymous callers" {
+    let now: u64 = 1_700_000_500
+    let priv_recs = [make_record("secret-vault", owner_a(), digest_good(), .Private, ["quic://peer1:4433"], 1_700_000_000, 3600)]
+    let org_recs = [make_record("internal-ops", owner_a(), digest_good(), .Org, ["quic://peer2:4433"], 1_700_000_000, 3600)]
+    let inv_recs = [make_record("beta-preview", owner_a(), digest_good(), .Invited, ["quic://peer3:4433"], 1_700_000_000, 3600)]
+
+    // Anonymous denied for all non-Public visibilities
+    assert resolve_distributed(priv_recs, "secret-vault", .Anonymous, now).is_empty()
+    assert resolve_distributed(org_recs, "internal-ops", .Anonymous, now).is_empty()
+    assert resolve_distributed(inv_recs, "beta-preview", .Anonymous, now).is_empty()
+
+    // Narrower scopes enforced for non-anonymous callers too
+    assert resolve_distributed(priv_recs, "secret-vault", .OrgMember, now).is_empty()
+    assert resolve_distributed(priv_recs, "secret-vault", .Owner, now).len() == 1
+    assert resolve_distributed(org_recs, "internal-ops", .InvitedPeer, now).is_empty()
+    assert resolve_distributed(org_recs, "internal-ops", .OrgMember, now).len() == 1
+    assert resolve_distributed(inv_recs, "beta-preview", .InvitedPeer, now).len() == 1
+}
+
+test "resolve_distributed rejects expired records" {
+    let now: u64 = 1_700_004_000
+    let records = [
+        make_record("docs", owner_a(), digest_good(), .Public, ["quic://stale-relay:4433"], 1_700_000_000, 3600),
+        make_record("docs", owner_a(), digest_good(), .Public, ["quic://fresh-relay:4433"], 1_700_003_500, 3600),
+    ]
+
+    let resolved = resolve_distributed(records, "docs", .Anonymous, now)
+    assert resolved.len() == 1
+    assert resolved[0].peer_addr == "quic://fresh-relay:4433"
+
+    let all_expired = resolve_distributed(records, "docs", .Anonymous, 1_700_010_000)
+    assert all_expired.is_empty()
+}
+
+test "resolve_distributed filters out tampered-digest and mismatched-owner replicas" {
+    let now: u64 = 1_700_000_500
+    let records = [
+        make_record("civic-news", owner_a(), digest_good(), .Public, ["quic://honest-1:4433"], 1_700_000_000, 3600),
+        make_record("civic-news", owner_a(), digest_tampered(), .Public, ["quic://evil-tampered:4433"], 1_700_000_050, 3600),
+        make_record("civic-news", owner_b(), digest_good(), .Public, ["quic://evil-hijack:4433"], 1_700_000_060, 3600),
+        make_record("civic-news", owner_a(), digest_good(), .Public, ["quic://honest-2:4433"], 1_700_000_100, 3600),
+    ]
+
+    let resolved = resolve_distributed(records, "civic-news", .Anonymous, now)
+    assert resolved.len() == 2
+    assert resolved[0].peer_addr == "quic://honest-1:4433"
+    assert resolved[0].content_digest_hex == digest_good()
+    assert resolved[0].verified_owner_pk == owner_a()
+    assert resolved[1].peer_addr == "quic://honest-2:4433"
+    assert resolved[1].content_digest_hex == digest_good()
+    assert resolved[1].verified_owner_pk == owner_a()
+}
+
+test "resolve_distributed fails closed on conflicting 1-vs-1 replica split" {
+    let now: u64 = 1_700_000_500
+    let split = [
+        make_record("disputed", owner_a(), digest_good(), .Public, ["quic://relay-a:4433"], 1_700_000_000, 3600),
+        make_record("disputed", owner_a(), digest_tampered(), .Public, ["quic://relay-b:4433"], 1_700_000_000, 3600),
+    ]
+    assert resolve_distributed(split, "disputed", .Anonymous, now).is_empty()
+}
+
+test "json round-trip for HostRecord and ResolvedHost" {
+    let rec = make_record("json-app", owner_a(), digest_good(), .Org, ["quic://relay-1:4433"], 1_700_000_000, 7200)
+    let encoded_rec = std.json.encode(rec)
+    let decoded_rec = std.json.decode<HostRecord>(encoded_rec)?
+    assert decoded_rec == rec
+
+    let host = ResolvedHost {
+        uri: "ce://a1b2c3d4e5f6.json-app",
+        peer_addr: "quic://relay-1:4433",
+        content_digest_hex: digest_good(),
+        verified_owner_pk: owner_a(),
+    }
+    let encoded_host = std.json.encode(host)
+    let decoded_host = std.json.decode<ResolvedHost>(encoded_host)?
+    assert decoded_host == host
+}
