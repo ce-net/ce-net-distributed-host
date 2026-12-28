@@ -238,3 +238,38 @@ test "json round-trip for HostRecord and ResolvedHost" {
     let decoded_host = std.json.decode<ResolvedHost>(encoded_host)?
     assert decoded_host == host
 }
+
+test "security audit: rejects peer_addrs control chars, future issued_at_s, uppercase slug, and visibility-split hijack" {
+    let now: u64 = 1_700_000_500
+
+    // Control characters and whitespace in peer_addrs rejected fail-closed
+    let crlf_peer = make_record("app", owner_a(), digest_good(), .Public, ["quic://evil:4433\r\nX-Inject: 1"], 1_700_000_000, 3600)
+    assert !validate_host_record(crlf_peer, now)
+    let nul_peer = make_record("app", owner_a(), digest_good(), .Public, ["quic://evil\u{0000}:4433"], 1_700_000_000, 3600)
+    assert !validate_host_record(nul_peer, now)
+    let space_peer = make_record("app", owner_a(), digest_good(), .Public, [" quic://evil:4433 "], 1_700_000_000, 3600)
+    assert !validate_host_record(space_peer, now)
+
+    // Future-issued record rejected fail-closed
+    let future_rec = make_record("app", owner_a(), digest_good(), .Public, ["quic://p1:4433"], now + 10, 3600)
+    assert !validate_host_record(future_rec, now)
+
+    // Uppercase or invalid slug rejected fail-closed in resolve_distributed
+    let valid_recs = [make_record("my-app", owner_a(), digest_good(), .Public, ["quic://p1:4433"], 1_700_000_000, 3600)]
+    assert resolve_distributed(valid_recs, "MY-APP", .Anonymous, now).is_empty()
+    assert resolve_distributed(valid_recs, "../my-app", .Anonymous, now).is_empty()
+
+    // Visibility-split consensus hijack: 2 honest Private records vs 1 malicious Public record
+    // Anonymous caller MUST be denied ([]), NOT routed to the minority Public attacker!
+    let hijack_attempt = [
+        make_record("vault", owner_a(), digest_good(), .Private, ["quic://honest-1:4433"], 1_700_000_000, 3600),
+        make_record("vault", owner_a(), digest_good(), .Private, ["quic://honest-2:4433"], 1_700_000_010, 3600),
+        make_record("vault", owner_b(), digest_tampered(), .Public, ["quic://attacker:4433"], 1_700_000_020, 3600),
+    ]
+    assert resolve_distributed(hijack_attempt, "vault", .Anonymous, now).is_empty()
+    // Owner still resolves the legitimate majority Private peers
+    let owner_resolved = resolve_distributed(hijack_attempt, "vault", .Owner, now)
+    assert owner_resolved.len() == 2
+    assert owner_resolved[0].verified_owner_pk == owner_a()
+    assert owner_resolved[1].verified_owner_pk == owner_a()
+}

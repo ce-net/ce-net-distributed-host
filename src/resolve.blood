@@ -59,15 +59,19 @@ pub fn resolve_distributed(
     caller: CallerAccess,
     now_s: u64,
 ) -> Vec<ResolvedHost> {
+    if !is_valid_slug(slug) {
+        return []
+    }
+
+    // Compute (owner_pk_hex, content_digest_hex) quorum consensus across ALL valid
+    // non-expired records for `slug` BEFORE enforcing `can_access`, so a minority
+    // Public attacker record cannot hijack a majority Private/Org/Invited slug.
     let counts = Map.new<str, u64>()
     for rec in records {
         if rec.slug != slug {
             continue
         }
         if !validate_host_record(rec, now_s) {
-            continue
-        }
-        if !can_access(rec.visibility, caller) {
             continue
         }
         let key = consensus_key(rec.owner_pk_hex, rec.content_digest_hex)
@@ -102,11 +106,11 @@ pub fn resolve_distributed(
         if !validate_host_record(rec, now_s) {
             continue
         }
-        if !can_access(rec.visibility, caller) {
-            continue
-        }
         let key = consensus_key(rec.owner_pk_hex, rec.content_digest_hex)
         if key != best_key {
+            continue
+        }
+        if !can_access(rec.visibility, caller) {
             continue
         }
         let .Some(uri) = self_certifying_uri(rec.owner_pk_hex, rec.slug) else {

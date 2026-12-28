@@ -69,6 +69,16 @@ pub fn self_certifying_uri(owner_pk_hex: str, slug: str) -> Option<str> {
     .Some("ce://${prefix}.${slug}")
 }
 
+priv fn has_ctrl_or_space(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b <= 32 || b == 127 {
+            return true
+        }
+    }
+    false
+}
+
 /// Fail-closed validation of a distributed host record at timestamp `now_s`.
 pub fn validate_host_record(rec: HostRecord, now_s: u64) -> bool {
     if !is_valid_slug(rec.slug) {
@@ -87,11 +97,14 @@ pub fn validate_host_record(rec: HostRecord, now_s: u64) -> bool {
         return false
     }
     for addr in rec.peer_addrs {
-        if addr.trim().is_empty() {
+        if addr.is_empty() || has_ctrl_or_space(addr) {
             return false
         }
     }
     if rec.ttl_s == 0 {
+        return false
+    }
+    if now_s < rec.issued_at_s {
         return false
     }
     if rec.ttl_s > std.u64.MAX - rec.issued_at_s {
