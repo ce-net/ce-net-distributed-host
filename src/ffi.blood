@@ -1,0 +1,50 @@
+namespace ce_net_distributed_host
+
+// Clean C-ABI exports (`cndh_*`) for drop-in staticlib / cdylib linking from Rust or C.
+// Every export is fail-closed on unknown codes, invalid UTF-8, or malformed input and
+// delegates directly to the pure Blood core modules with zero duplicated logic.
+
+priv fn visibility_from_code(code: u8) -> Option<Visibility> {
+    match code {
+        0 => .Some(.Private)
+        1 => .Some(.Invited)
+        2 => .Some(.Org)
+        3 => .Some(.Public)
+        _ => .None
+    }
+}
+
+priv fn caller_access_from_code(code: u8) -> Option<CallerAccess> {
+    match code {
+        0 => .Some(.Anonymous)
+        1 => .Some(.InvitedPeer)
+        2 => .Some(.OrgMember)
+        3 => .Some(.Owner)
+        _ => .None
+    }
+}
+
+/// Returns `1` iff `vis_code` and `caller_code` are known CE-SCOPE-20 codes and
+/// `can_access(vis, caller)` permits access; `0` otherwise (fail-closed on unknown codes).
+///
+/// `vis_code`: `0` = Private, `1` = Invited, `2` = Org, `3` = Public.
+/// `caller_code`: `0` = Anonymous, `1` = InvitedPeer, `2` = OrgMember, `3` = Owner.
+@export("cndh_can_access")
+pub fn cndh_can_access(vis_code: u8, caller_code: u8) -> u8 {
+    let .Some(vis) = visibility_from_code(vis_code) else {
+        return 0u8
+    }
+    let .Some(caller) = caller_access_from_code(caller_code) else {
+        return 0u8
+    }
+    if can_access(vis, caller) { 1u8 } else { 0u8 }
+}
+
+/// Returns `1` iff `slug_utf8` is valid UTF-8 and passes `is_valid_slug`; `0` otherwise.
+@export("cndh_is_valid_slug")
+pub fn cndh_is_valid_slug(slug_utf8: [u8]) -> u8 {
+    let s = std.text.from_utf8_slice(slug_utf8) catch {
+        std.Malformed { .. } => return 0u8
+    }
+    if is_valid_slug(s) { 1u8 } else { 0u8 }
+}

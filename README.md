@@ -27,21 +27,29 @@ blood test --engine vm && blood check && blood lint
 | --- | --- | --- |
 | `src/naming.blood` | `Visibility`, `HostRecord`, `self_certifying_uri`, `validate_host_record` | Self-certifying `ce://<pk12>.<slug>` derivation & fail-closed record validation (slug, hex keys/digests/sigs, peer addr control-char guard, TTL & future-timestamp rejection) |
 | `src/resolve.blood` | `CallerAccess`, `ResolvedHost`, `can_access`, `resolve_distributed` | Strict 16-case `CE-SCOPE-20` access control & visibility-filtered quorum-first relay resolution with split-brain tie rejection |
-| `src/tests.blood` | 11 VM unit & adversarial tests | Full coverage of self-certifying URIs, visibility matrix, consensus hijack defense & split-brain handling |
+| `src/ffi.blood` | `cndh_can_access`, `cndh_is_valid_slug` | Fail-closed C-ABI `@export` surface (`ffi: Ffi { symbols: ["cndh_*"] }`) for Rust and C hosts |
+| `src/tests.blood` | 13 VM unit, FFI & adversarial tests | Full coverage of self-certifying URIs, visibility matrix, C-ABI FFI surface, consensus hijack defense & split-brain handling |
 
-## Integration Guide
+## FFI & Integration Guide
+
+### Build Static Library & C Header
+
+```sh
+blood build ce_net_distributed_host --release --opt 3 \
+  --emit staticlib --emit-header include/ce_net_distributed_host.h \
+  -o dist/libce_net_distributed_host.a
+```
+
+### Rust Integration
+
+Drop-in Rust bindings live in `bindings/`:
+
+- **`bindings/ce_net_distributed_host.rs`**: Safe Rust wrappers (`Visibility`, `CallerAccess`, `can_access`, `can_access_raw`, `is_valid_slug`, `is_valid_slug_bytes`, `last_trap_code`) over `libce_net_distributed_host.a`.
+- **`bindings/build_rs_snippet.rs`**: Drop-in `build.rs` supporting prebuilt `CE_NET_DISTRIBUTED_HOST_LIB_DIR` or on-demand `blood build ce_net_distributed_host --release --opt 3 --emit staticlib`.
 
 ### Blood Package Integration
 
-Add `ce_net_distributed_host` as a local or workspace `Dep` in your `package.blood` and call `naming.self_certifying_uri`, `naming.validate_host_record`, `resolve.can_access`, and `resolve.resolve_distributed` directly with zero capability grants (`caps: []`).
-
-### Building Native / Wasm Artifacts
-
-```sh
-blood build ce_net_distributed_host --release --opt 3
-```
-
-Because `ce_net_distributed_host` requires `caps: []`, it runs identically inside the Blood VM, native binaries, and sandboxed Wasm cells.
+Add `ce_net_distributed_host` as a local or workspace `Dep` in your `package.blood` and call `self_certifying_uri`, `validate_host_record`, `can_access`, and `resolve_distributed` directly with zero capability grants (`caps: []`).
 
 ## Contributing & License
 

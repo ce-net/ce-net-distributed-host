@@ -273,3 +273,71 @@ test "security audit: rejects peer_addrs control chars, future issued_at_s, uppe
     assert owner_resolved[0].verified_owner_pk == owner_a()
     assert owner_resolved[1].verified_owner_pk == owner_a()
 }
+
+// === C-ABI FFI surface tests (`cndh_*`) ===
+
+test "ffi cndh_can_access enforces full CE-SCOPE-20 matrix and fails closed on unknown codes" {
+    // Private (0): Owner (3) only
+    assert cndh_can_access(0u8, 0u8) == 0u8
+    assert cndh_can_access(0u8, 1u8) == 0u8
+    assert cndh_can_access(0u8, 2u8) == 0u8
+    assert cndh_can_access(0u8, 3u8) == 1u8
+
+    // Invited (1): InvitedPeer (1), OrgMember (2), Owner (3)
+    assert cndh_can_access(1u8, 0u8) == 0u8
+    assert cndh_can_access(1u8, 1u8) == 1u8
+    assert cndh_can_access(1u8, 2u8) == 1u8
+    assert cndh_can_access(1u8, 3u8) == 1u8
+
+    // Org (2): OrgMember (2), Owner (3)
+    assert cndh_can_access(2u8, 0u8) == 0u8
+    assert cndh_can_access(2u8, 1u8) == 0u8
+    assert cndh_can_access(2u8, 2u8) == 1u8
+    assert cndh_can_access(2u8, 3u8) == 1u8
+
+    // Public (3): all known caller roles permitted
+    assert cndh_can_access(3u8, 0u8) == 1u8
+    assert cndh_can_access(3u8, 1u8) == 1u8
+    assert cndh_can_access(3u8, 2u8) == 1u8
+    assert cndh_can_access(3u8, 3u8) == 1u8
+
+    // Fail-closed on unknown visibility codes (even for Owner)
+    assert cndh_can_access(4u8, 3u8) == 0u8
+    assert cndh_can_access(10u8, 3u8) == 0u8
+    assert cndh_can_access(255u8, 3u8) == 0u8
+
+    // Fail-closed on unknown caller codes (even for Public)
+    assert cndh_can_access(3u8, 4u8) == 0u8
+    assert cndh_can_access(3u8, 10u8) == 0u8
+    assert cndh_can_access(3u8, 255u8) == 0u8
+
+    // Fail-closed when both codes are unknown
+    assert cndh_can_access(4u8, 4u8) == 0u8
+    assert cndh_can_access(255u8, 255u8) == 0u8
+}
+
+test "ffi cndh_is_valid_slug validates UTF-8 slugs and fails closed on invalid input" {
+    assert cndh_is_valid_slug(std.bytes.of_str("a")) == 1u8
+    assert cndh_is_valid_slug(std.bytes.of_str("open-web-2026")) == 1u8
+    assert cndh_is_valid_slug(std.bytes.of_str("0-9")) == 1u8
+    assert cndh_is_valid_slug(std.bytes.of_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == 1u8
+
+    // Reject empty, uppercase, leading/trailing hyphens, disallowed chars, and >63-char slugs
+    assert cndh_is_valid_slug(std.bytes.of_str("")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("MyApp")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("-leading")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("trailing-")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("bad_underscore")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("bad.dot")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("../escape")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("has space")) == 0u8
+    assert cndh_is_valid_slug(std.bytes.of_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) == 0u8
+
+    // Fail-closed on invalid UTF-8 bytes
+    let bad_utf8_1: Vec<u8> = [255u8, 254u8]
+    let bad_utf8_2: Vec<u8> = [128u8, 129u8]
+    let bad_utf8_3: Vec<u8> = [97u8, 255u8, 98u8]
+    assert cndh_is_valid_slug(bad_utf8_1) == 0u8
+    assert cndh_is_valid_slug(bad_utf8_2) == 0u8
+    assert cndh_is_valid_slug(bad_utf8_3) == 0u8
+}

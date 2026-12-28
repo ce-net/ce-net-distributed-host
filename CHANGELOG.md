@@ -2,6 +2,13 @@
 
 All notable changes to `ce-net-distributed-host` (`ce_net_distributed_host`) are documented in this file.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+- **C-ABI FFI Parity (`src/ffi.blood`, `package.blood`)**: Added `ffi: Ffi { symbols: ["cndh_*"] }` and fail-closed C-ABI exports `cndh_can_access(vis_code: u8, caller_code: u8) -> u8` and `cndh_is_valid_slug(slug_utf8: [u8]) -> u8`.
+- **Drop-In Rust Bindings (`bindings/`)**: Added `bindings/ce_net_distributed_host.rs` (`Visibility`, `CallerAccess`, `can_access`, `can_access_raw`, `is_valid_slug`, `is_valid_slug_bytes`, `last_trap_code`) and `bindings/build_rs_snippet.rs`.
+- **FFI Tests (`src/tests.blood`)**: Added VM tests verifying the full 16-case `CE-SCOPE-20` matrix, unknown-code fail-closed denial, slug validation, and invalid UTF-8 rejection (13/13 VM tests passing).
+
 ## [0.1.0] - 2026-12-28
 
 ### Security Hardening (`46df6f8`)
